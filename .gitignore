@@ -1,0 +1,15 @@
+__pycache__/
+*.py[cod]
+.venv/
+.env
+.env.*
+.idea/
+.ipynb_checkpoints/
+*.wav
+*.mp3
+*.jpg
+*.jpeg
+*.png
+*.mp4
+map_*.csv
+.models/
