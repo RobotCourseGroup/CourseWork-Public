@@ -2,11 +2,93 @@
 from __future__ import print_function
 
 import argparse
+from collections import deque
+from contextlib import contextmanager
 import math
 import sys
+import threading
 import time
 
 from .robot import make_proxy, robot_host, robot_port
+
+
+SOUND_EVENT = "ALSoundLocalization/SoundLocated"
+clock = getattr(time, "monotonic", time.time)
+
+
+def angle_difference(target, reference):
+    return (target - reference + math.pi) % (2 * math.pi) - math.pi
+
+
+class CallerDirection(object):
+    """Associate fresh NAOqi sound directions with the microphone utterance."""
+
+    def __init__(self, memory, motion):
+        self.memory = memory
+        self.motion = motion
+        self.samples = deque(maxlen=128)
+        self.lock = threading.Lock()
+        try:
+            self.previous_stamp = tuple(self.memory.getData(SOUND_EVENT)[0])
+        except (RuntimeError, TypeError, IndexError):
+            self.previous_stamp = None
+
+    def record(self, event, received_at):
+        _, angles = event[:2]
+        azimuth, confidence = float(angles[0]), float(angles[2])
+        if not -math.pi <= azimuth <= math.pi or not 0.55 <= confidence <= 1.0:
+            return
+        if len(event) >= 4 and len(event[3]) >= 6:
+            head_yaw = float(event[3][5])
+        else:
+            head_yaw = float(self.motion.getAngles("HeadYaw", True)[0])
+        robot_yaw = float(self.motion.getRobotPosition(True)[2])
+        if math.isnan(head_yaw) or math.isinf(head_yaw) or math.isnan(robot_yaw) or math.isinf(robot_yaw):
+            return
+        heading = angle_difference(robot_yaw + head_yaw + azimuth, 0.0)
+        with self.lock:
+            self.samples.append((confidence, received_at, heading))
+
+    def poll(self, stopped):
+        while not stopped.is_set():
+            try:
+                event = self.memory.getData(SOUND_EVENT)
+                stamp = tuple(event[0])
+                if stamp != self.previous_stamp:
+                    self.previous_stamp = stamp
+                    self.record(event, clock())
+            except (RuntimeError, TypeError, ValueError, IndexError):
+                pass
+            stopped.wait(0.05)
+
+    def heading_between(self, start, end):
+        # The name is at the start of the utterance. Ignore later sounds while speech is transcribed.
+        with self.lock:
+            candidates = [sample for sample in self.samples
+                          if start - 0.12 <= sample[1] <= min(end, start + 1.25)]
+        return max(candidates)[2] if candidates else None
+
+
+@contextmanager
+def caller_direction():
+    try:
+        locator = CallerDirection(make_proxy("ALMemory"), make_proxy("ALMotion"))
+        service = make_proxy("ALSoundLocalization")
+        service.subscribe("CourseworkCaller")
+    except RuntimeError:
+        print("Sound localization is unavailable. Wake words can still stop the robot.")
+        yield None
+        return
+    stopped = threading.Event()
+    worker = threading.Thread(target=locator.poll, args=(stopped,))
+    worker.daemon = True
+    worker.start()
+    try:
+        yield locator
+    finally:
+        stopped.set()
+        worker.join(timeout=1.0)
+        service.unsubscribe("CourseworkCaller")
 
 
 class DistanceSoundTracker:
@@ -51,7 +133,7 @@ class DistanceSoundTracker:
 
         try:
             while True:
-                data = self.memory.getData("ALSoundLocalization/SoundLocated")
+                data = self.memory.getData(SOUND_EVENT)
 
                 if data and len(data) > 1:
                     sound_info = data[1]
@@ -161,7 +243,7 @@ class SoundTracker:
             while True:
                 # 3. 从 ALMemory 读取最新的定位数据
                 # 数据键: "ALSoundLocalization/SoundLocated"
-                data = self.memory.getData("ALSoundLocalization/SoundLocated")
+                data = self.memory.getData(SOUND_EVENT)
 
                 """
                 data 的结构通常如下:

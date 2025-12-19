@@ -14,6 +14,7 @@ from . import audio, checkup
 from .cloud import DeepSeekChat
 from .objects import ObjectRecognizer
 from .robot import bgr_frame, camera_stream, make_proxy, read_path_sensors, say, sonar_reader
+from .sound import angle_difference, caller_direction
 
 read_input = raw_input if sys.version_info[0] == 2 else input
 clock = getattr(time, "monotonic", time.time)
@@ -30,6 +31,16 @@ ACTIONS = {
 SHORT_MOVES = {"forward": (0.06, 0.0), "left": (0.0, 0.16), "right": (0.0, -0.16)}
 STOP_DISTANCE = 0.45
 TURN_DISTANCE = 0.70
+HEAD_TURN_LIMIT = math.radians(60)
+BODY_TURN_TOLERANCE = math.radians(8)
+PATH_MESSAGES = {
+    "contact": u"脚部保险杠检测到接触。",
+    "sonar_blocked": u"声呐检测到前方空间不足。",
+    "vision_blocked": u"摄像头在行进方向检测到物体。",
+    "sensor_unavailable": u"声呐或保险杠读数不可用。",
+    "vision_unavailable": u"摄像头画面或视觉检测不可用。",
+    "timed_out": u"动作超时。",
+}
 STOP = (
     u"停", u"停止", u"停下", u"停下来", u"停止移动", u"停止行走",
     u"停止自主行走", u"取消", u"stop", u"cancel",
@@ -89,7 +100,34 @@ class Movement(object):
             return None
         return "left" if left > right else "right"
 
-    def step(self, action, cancelled):
+    def heading_error(self, heading):
+        yaw = float(self.motion.getRobotPosition(True)[2])
+        if not -math.pi <= heading <= math.pi or math.isnan(yaw) or math.isinf(yaw):
+            raise ValueError("Invalid NAO heading")
+        return angle_difference(heading, yaw)
+
+    def face_caller(self, heading, cancelled):
+        angle = self.heading_error(heading)
+        if abs(angle) > HEAD_TURN_LIMIT:
+            with self.lock:
+                if cancelled.is_set():
+                    return "cancelled"
+                self.motion.setStiffnesses("Head", 0.7)
+            self.motion.angleInterpolationWithSpeed("HeadYaw", 0.0, 0.2)
+            outcome = self.step("orient", cancelled, heading)
+            if outcome != "done":
+                return outcome
+            angle = self.heading_error(heading)
+        with self.lock:
+            if cancelled.is_set():
+                return "cancelled"
+            self.motion.setStiffnesses("Head", 0.7)
+            yaw = max(-HEAD_TURN_LIMIT, min(HEAD_TURN_LIMIT, angle))
+            self.motion.setAngles("HeadYaw", yaw, 0.2)
+        return "done"
+
+    def step(self, action, cancelled, heading=None):
+        orienting = action == "orient"
         camera = make_proxy("ALVideoDevice")
         with sonar_reader() as memory, camera_stream(camera, "CourseworkWalk") as subscriber:
             awake = False
@@ -99,7 +137,13 @@ class Movement(object):
                 status, distances = self.path_status(memory)
                 if status:
                     return status
-                direction = self.direction(action, distances)
+                if orienting:
+                    angle = self.heading_error(heading)
+                    if abs(angle) <= BODY_TURN_TOLERANCE:
+                        return "done"
+                    direction = "left" if angle > 0 else "right"
+                else:
+                    direction = self.direction(action, distances)
                 if direction is None:
                     return "sonar_blocked"
 
@@ -125,8 +169,14 @@ class Movement(object):
                     return "cancelled"
                 if not awake:
                     self.motion.wakeUp()
+                    if cancelled.is_set():
+                        return "cancelled"
+                    head_yaw = self.motion.getAngles("HeadYaw", True)[0]
+                    if abs(head_yaw) > BODY_TURN_TOLERANCE:
+                        self.motion.angleInterpolationWithSpeed("HeadYaw", 0.0, 0.2)
                     awake = True
-                    deadline = clock() + (10.0 if action == "autowalk" else 2.0)
+                    duration = 18.0 if orienting else (10.0 if action == "autowalk" else 2.0)
+                    deadline = clock() + duration
                     continue
 
                 # Camera inference may take time. Check the range again before moving.
@@ -135,18 +185,28 @@ class Movement(object):
                     return status
                 if clock() >= deadline:
                     return "done" if action == "autowalk" else "timed_out"
-                if self.direction(action, latest) != direction:
-                    continue
-
-                status = self.move_segment(direction, memory, deadline, cancelled)
+                if orienting:
+                    angle = self.heading_error(heading)
+                    if abs(angle) <= BODY_TURN_TOLERANCE:
+                        return "done"
+                    if (angle > 0) != (direction == "left"):
+                        continue
+                    turn = math.copysign(min(abs(angle), 0.30), angle)
+                    status = self.move_segment(direction, memory, deadline, cancelled, turn)
+                else:
+                    if self.direction(action, latest) != direction:
+                        continue
+                    status = self.move_segment(direction, memory, deadline, cancelled)
                 if status == "timed_out" and action == "autowalk":
                     return "done"
-                if status or action != "autowalk":
+                if status or action not in ("autowalk", "orient"):
                     return status or "done"
             return "cancelled"
 
-    def move_segment(self, direction, memory, deadline, cancelled):
+    def move_segment(self, direction, memory, deadline, cancelled, turn=None):
         distance, angle = SHORT_MOVES[direction]
+        if turn is not None:
+            angle = turn
         submitted = False
         completed = False
         try:
@@ -189,17 +249,20 @@ class Simulation(object):
 
 
 class Assistant(object):
-    def __init__(self, movement, recognizer, chat, notify=print):
+    def __init__(self, movement, recognizer, chat, notify=print, wake_word=u"小纳"):
         self.movement = movement
         self.recognizer = recognizer
         self.chat = chat
         self.notify = notify
+        self.wake_word = wake_word.lower()
         self.lock = threading.Lock()
+        self.movement_lock = threading.Lock()
+        self.chat_lock = threading.Lock()
         self.worker = None
         self.cancelled = threading.Event()
         self.closed = False
 
-    def reply(self, text):
+    def reply(self, text, heading=None):
         if isinstance(text, bytes):
             text = text.decode("utf-8")
         command = text.strip().rstrip(u"。！？?!，,").strip().lower()
@@ -208,13 +271,19 @@ class Assistant(object):
         if command.endswith(u"吧"):
             command = command[:-1].strip()
         if not command or command in (u"帮助", u"help"):
-            return HELP
+            return HELP + u"直接叫我「{}」，我会停下。".format(self.wake_word)
         if command in STOP:
             try:
                 self.cancel()
                 return u"已停止移动，后续步骤已取消。"
             except RuntimeError:
                 return u"已取消后续步骤，但无法确认机器人已停止。"
+
+        if (command == self.wake_word
+                or command == self.wake_word + self.wake_word
+                or any(command.startswith(self.wake_word + punctuation)
+                       for punctuation in u" ，,！!。")):
+            return self.answer_call(heading)
 
         actions = parse_actions(command)
         if actions and len(actions) > MAX_ACTIONS:
@@ -235,9 +304,13 @@ class Assistant(object):
     def execute(self, cancelled, actions, text):
         try:
             if actions:
-                reply = self.perform(actions, cancelled)
+                with self.movement_lock:
+                    reply = self.perform(actions, cancelled)
             else:
-                reply = self.chat.reply(text)
+                with self.chat_lock:
+                    if cancelled.is_set():
+                        return
+                    reply = self.chat.reply(text)
         except Exception as error:
             print("Assistant task failed: {}".format(type(error).__name__))
             reply = (u"任务执行失败，请检查机器人连接和设备状态。" if actions
@@ -257,16 +330,40 @@ class Assistant(object):
             if result == "cancelled":
                 return None
             if result != "done":
-                reason = {
-                    "contact": u"脚部保险杠检测到接触。",
-                    "sonar_blocked": u"声呐检测到前方空间不足。",
-                    "vision_blocked": u"摄像头在行进方向检测到物体。",
-                    "sensor_unavailable": u"声呐或保险杠读数不可用。",
-                    "vision_unavailable": u"摄像头画面或视觉检测不可用。",
-                    "timed_out": u"短距离动作超时。",
-                }[result]
-                return reason + u"我已停止，剩余步骤已取消。"
+                return PATH_MESSAGES[result] + u"我已停止，剩余步骤已取消。"
         return u"操作完成。" + u"".join(observations)
+
+    def answer_call(self, heading):
+        with self.lock:
+            if self.closed:
+                return None
+            self.cancelled.set()
+            try:
+                self.movement.stop()
+            except RuntimeError:
+                return u"听到你叫我了，但无法确认机器人已停止。"
+            if heading is None:
+                return u"我在，已经停下，暂时没有定位到你的方向。"
+            self.cancelled = threading.Event()
+            self.worker = threading.Thread(target=self.turn_to_caller, args=(self.cancelled, heading))
+            self.worker.daemon = True
+            self.worker.start()
+        return None
+
+    def turn_to_caller(self, cancelled, heading):
+        try:
+            with self.movement_lock:
+                if cancelled.is_set():
+                    return
+                outcome = self.movement.face_caller(heading, cancelled)
+        except Exception as error:
+            print("Caller orientation failed: {}".format(type(error).__name__))
+            outcome = "sensor_unavailable"
+        if not cancelled.is_set() and outcome != "cancelled":
+            if outcome == "done":
+                self.notify(u"我在。")
+            else:
+                self.notify(u"我在，但暂时无法转向你。" + PATH_MESSAGES[outcome])
 
     def cancel(self, close=False):
         with self.lock:
@@ -307,7 +404,7 @@ def listen_locally(assistant, speaker):
     recognizer.operation_timeout = 5
     with sr.Microphone() as microphone:
         recognizer.adjust_for_ambient_noise(microphone, duration=0.5)
-        print(HELP)
+        print(assistant.reply(u"帮助"))
         while True:
             try:
                 recording = recognizer.listen(microphone, timeout=1, phrase_time_limit=8)
@@ -324,6 +421,8 @@ def main():
     parser.add_argument("--text", action="store_true", help="Use typed commands for testing")
     parser.add_argument("--simulate", action="store_true", help="Use the local microphone and simulate NAO hardware")
     parser.add_argument("--threshold", type=float, default=1100.0, help="NAO microphone speech threshold")
+    parser.add_argument("--wake-word", default=os.environ.get("NAO_WAKE_WORD", u"小纳"),
+                        help="Name that stops NAO and turns its attention to the caller")
     parser.add_argument("--debug", action="store_true", help="Run the NAOqi checkup instead of voice control")
     checkup.add_arguments(parser.add_argument_group("debug checks"))
     args = parser.parse_args()
@@ -336,6 +435,12 @@ def main():
         return checkup.run(args, parser)
     if args.walk or args.ftp_list or args.photo_output:
         parser.error("checkup options require --debug or NAO_DEBUG=1.")
+    wake_word = args.wake_word
+    if isinstance(wake_word, bytes):
+        wake_word = wake_word.decode("utf-8")
+    wake_word = wake_word.strip()
+    if not wake_word:
+        parser.error("The wake word must not be empty.")
     chat = DeepSeekChat() if os.environ.get("DEEPSEEK_API_KEY") else None
     if args.simulate:
         movement = recognizer = Simulation()
@@ -346,10 +451,10 @@ def main():
         tts = make_proxy("ALTextToSpeech")
         tts.setLanguage("Chinese")
     speaker = Speaker(tts)
-    assistant = Assistant(movement, recognizer, chat, speaker)
+    assistant = Assistant(movement, recognizer, chat, speaker, wake_word)
     try:
         if args.text:
-            print(HELP)
+            print(assistant.reply(u"帮助"))
             while True:
                 text = read_input("> ")
                 if text.strip().lower() in ("exit", "quit"):
@@ -358,10 +463,12 @@ def main():
         elif args.simulate:
             listen_locally(assistant, speaker)
         else:
-            print(HELP)
+            print(assistant.reply(u"帮助"))
             voice = argparse.Namespace(mode="assistant", output=None, threshold=args.threshold)
-            audio.run(voice, assistant.reply, tts, speaker=speaker, suppress=speaker.speaking,
-                      on_exit=lambda: assistant.cancel(close=True))
+            with caller_direction() as locator:
+                audio.run(voice, assistant.reply, tts, speaker=speaker, suppress=speaker.speaking,
+                          on_exit=lambda: assistant.cancel(close=True),
+                          utterance_heading=locator.heading_between if locator else None)
     except EOFError:
         if args.simulate and args.text:
             assistant.wait()

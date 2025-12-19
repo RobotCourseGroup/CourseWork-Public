@@ -25,12 +25,17 @@
 | 语音指令 | NAO 的动作 |
 | --- | --- |
 | 开始自主行走 | 根据两侧前向声呐选择直行或原地转向，最长 10 秒。每次短程移动前用摄像头检查行进方向。 |
+| 小纳 | 停下并取消当前任务，转向说话的人。 |
 | 停止 / 取消 | 停止移动并取消后续步骤。语音停止在识别服务返回后生效。 |
 | 前进 / 左转 / 右转 | 执行一次相应的短时移动。 |
 | 识别物体 / 这是什么 | 采集一帧摄像头图像，在本机运行 MobileNet-SSD 并播报结果。 |
 | 开始演示 | 前进、识别物体、左转、再识别一次，最后统一播报。 |
 | 先前进，然后左转，再识别物体 | 按顺序执行自定义操作，最多六个步骤。 |
 | 普通问题 | 如已配置 DeepSeek，由模型生成语音回复。 |
+
+### 叫机器人时的行为
+
+默认直接叫「小纳」。等语音识别返回后，NAO 会先停下并取消剩余步骤，再利用 `ALSoundLocalization` 在这段语音开头采到的方向转向你。相对身体角度在 60° 以内时只转头，超过 60° 时按声呐与视觉检查逐段转身。方向不明确、转身路径被挡住，或用键盘输入呼叫词时，NAO 会停下并提示无法定位或转向。可用 `--wake-word 小纳` 或 `NAO_WAKE_WORD` 修改呼叫词。
 
 ### 行走与障碍检测
 
@@ -131,12 +136,17 @@ The microphone is configured for Mandarin speech recognition. The English aliase
 | Spoken command / keyboard alias | NAO’s action |
 | --- | --- |
 | 开始自主行走 / `autowalk` | Walk straight or turn in place based on the two forward sonar readings for up to 10 seconds. Check the intended path with the camera before each short move. |
+| 小纳 | Stop, cancel the current task, and turn toward the caller. |
 | 停止 / `stop` | Stop moving and cancel remaining steps. Voice cancellation takes effect after speech recognition returns. |
 | 前进、左转、右转 / `forward`, `left`, `right` | Perform one short movement. |
 | 识别物体 / `look` | Capture a camera frame, run MobileNet-SSD locally, and report what was detected. |
 | 开始演示 / `demo` | Walk forward, look, turn left, look again, and report the results. |
 | 先前进，然后左转，再识别物体 / `forward then left then look` | Run a sequence of up to six actions. |
 | A general question | Answer with DeepSeek when configured. |
+
+### Get NAO’s attention
+
+Say “小纳” (Xiǎonà) by default. Once speech recognition returns, NAO stops and cancels the remaining steps. It uses the direction sampled by `ALSoundLocalization` near the start of the utterance to face the speaker. It turns its head within 60° of its body’s heading and turns its body in short, obstacle-checked increments for larger angles. If the direction is unknown or the path is blocked, NAO stays stopped and tells you. Typing the wake word stops NAO without an acoustic direction. Set a different name with `--wake-word` or `NAO_WAKE_WORD`.
 
 ### Walking and obstacle detection
 

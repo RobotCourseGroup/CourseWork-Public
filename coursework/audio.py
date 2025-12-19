@@ -16,17 +16,21 @@ from .robot import bgr_frame, camera_stream, make_proxy, required_setting, robot
 SAMPLE_RATE = 16000
 CHANNELS = 4
 SAMPLE_WIDTH = 2
+clock = getattr(time, "monotonic", time.time)
 MyAudioModule = None
 
 
 class AudioProcessor(object):
-    def configure(self, args, tts, reply_to_text=None, frame_source=None, speaker=None, suppress=None):
+    def configure(self, args, tts, reply_to_text=None, frame_source=None, speaker=None,
+                  suppress=None, utterance_heading=None):
         self.audio_device = make_proxy("ALAudioDevice")
         self.tts = tts
         self.reply_to_text = reply_to_text
         self.frame_source = frame_source
         self.speaker = speaker
         self.suppress = suppress
+        self.utterance_heading = utterance_heading
+        self.speech_started = None
         self.mode = args.mode
         self.threshold = args.threshold
         self.output = args.output
@@ -93,6 +97,8 @@ class AudioProcessor(object):
                 self.silent_samples += mono.size
             else:
                 return
+            if not self.frames:
+                self.speech_started = clock()
             self.frames.append(mono.tobytes())
             self.total_samples += mono.size
             if self.silent_samples >= SAMPLE_RATE // 2 or self.total_samples >= 8 * SAMPLE_RATE:
@@ -100,10 +106,13 @@ class AudioProcessor(object):
                 self.frames = []
                 self.silent_samples = 0
                 self.total_samples = 0
-                self.worker = threading.Thread(target=self.respond, args=(sentence,))
+                heading = None
+                if self.utterance_heading is not None:
+                    heading = self.utterance_heading(self.speech_started, clock())
+                self.worker = threading.Thread(target=self.respond, args=(sentence, heading))
                 self.worker.start()
 
-    def respond(self, audio):
+    def respond(self, audio, heading=None):
         import speech_recognition as sr
 
         try:
@@ -115,7 +124,10 @@ class AudioProcessor(object):
             if getattr(self, "closed", False):
                 return
             if self.reply_to_text is not None:
-                reply = self.reply_to_text(text)
+                if heading is None:
+                    reply = self.reply_to_text(text)
+                else:
+                    reply = self.reply_to_text(text, heading)
             elif any(trigger in text for trigger in (u"我是谁", u"我是什么人")):
                 reply = self.describe_face()
             else:
@@ -148,7 +160,7 @@ class AudioProcessor(object):
         return u"检测到一张人脸，估计年龄为 {} 岁。".format(age) if age is not None else u"检测到一张人脸。"
 
 
-def run(args, reply_to_text=None, tts=None, speaker=None, suppress=None, on_exit=None):
+def run(args, reply_to_text=None, tts=None, speaker=None, suppress=None, on_exit=None, utterance_heading=None):
     from naoqi import ALBroker, ALModule
 
     class CallbackModule(ALModule, AudioProcessor):
@@ -168,7 +180,8 @@ def run(args, reply_to_text=None, tts=None, speaker=None, suppress=None, on_exit
     def listen(frame_source=None):
         global MyAudioModule
         MyAudioModule = CallbackModule("MyAudioModule")
-        MyAudioModule.configure(args, tts, reply_to_text, frame_source, speaker, suppress)
+        MyAudioModule.configure(args, tts, reply_to_text, frame_source, speaker, suppress,
+                                utterance_heading)
         try:
             if args.mode != "record":
                 import speech_recognition
