@@ -14,8 +14,8 @@
    ```bash
    export NAO_HOST=192.0.2.10
    export NAO_PORT=9559
-   python -m coursework.assistant --debug
-   python -m coursework.assistant
+   python -m coursework.main --debug
+   python -m coursework.main
    ```
 
 3. 等终端显示「声控已就绪」，对 NAO 说「开始自主行走」或「开始演示」。调试命令会先检查 NAOqi 服务并退出。
@@ -51,7 +51,7 @@
 ### 无真机演示
 
 ```bash
-python -m coursework.assistant --simulate --text
+python -m coursework.main --simulate --text
 ```
 
 输入「先自主行走，然后识别物体」，终端会显示模拟动作与示例识别结果。安装 PyAudio 后可去掉 `--text`，改用电脑麦克风。连接真机时也可单独使用 `--text`，通过键盘下达指令，并由 NAO 的扬声器播报结果。
@@ -75,7 +75,7 @@ NAO 设备功能依赖与机器人固件匹配的 NAOqi Python SDK。原课程�
 ### 调试模式
 
 ```bash
-NAO_HOST=192.0.2.10 NAO_PORT=9559 python -m coursework.assistant --debug
+NAO_HOST=192.0.2.10 NAO_PORT=9559 python -m coursework.main --debug
 ```
 
 将示例地址换成机器人地址。也可设置 `NAO_DEBUG=1` 进入同一模式。调试会读取 `NAO_HOST` 和 `NAO_PORT`，检查 NAOqi 服务后退出。默认只检查连接，无需麦克风、DeepSeek 密钥或 FTP 凭据。只有加上 `--walk` 才会试走。可用 `--ftp-list` 或 `--photo-output <路径>` 检查 FTP 与拍照，这两项还需要设置 `NAO_FTP_USER` 和 `NAO_FTP_PASSWORD`。
@@ -84,7 +84,7 @@ NAO_HOST=192.0.2.10 NAO_PORT=9559 python -m coursework.assistant --debug
 
 | 模块 | 示例命令与功能 |
 | --- | --- |
-| `checkup` | `python -m coursework.assistant --debug` 检查 NAOqi 服务，支持可选动作、FTP 列表和拍照下载 |
+| `checkup` | `python -m coursework.main --debug` 检查 NAOqi 服务，支持可选动作、FTP 列表和拍照下载 |
 | `motion` | `python -m coursework.motion head` 执行头部动作。用 `--help` 查看基础动作、刚度、姿态、舞蹈和动作编排等子命令 |
 | `telemetry` | `python -m coursework.telemetry sonar --watch` 连续读取声纳。用 `send` 或 `receive` 运行 UDP 状态实验，声纳可用 `--peer` 向另一台机器人播报 |
 | `sound` | `python -m coursework.sound direction` 估计声源方向和距离，`tracking` 用头部跟踪声源 |
@@ -95,7 +95,7 @@ NAO_HOST=192.0.2.10 NAO_PORT=9559 python -m coursework.assistant --debug
 | `microphone` | `python -m coursework.microphone --wake-word 你好机器人` 运行本地麦克风唤醒与指令识别示例 |
 | `cloud` | `python -m coursework.cloud <图片路径>` 调用 Face++，输出该图片的检测结果 |
 
-UDP 收发默认使用端口 `9999`。可以分别用 `--destination` 和 `--bind` 指定目标和监听地址。拍照目录可通过 `NAO_CAMERA_DIRECTORY` 设置。FTP 默认从 `/recordings/cameras` 下载，可通过 `media download --remote` 指定远程文件。`assistant --debug --photo-output` 可用 `NAO_FTP_CAMERA_DIRECTORY` 设置远程目录。
+UDP 收发默认使用端口 `9999`。可以分别用 `--destination` 和 `--bind` 指定目标和监听地址。拍照目录可通过 `NAO_CAMERA_DIRECTORY` 设置。FTP 默认从 `/recordings/cameras` 下载，可通过 `media download --remote` 指定远程文件。`python -m coursework.main --debug --photo-output` 可用 `NAO_FTP_CAMERA_DIRECTORY` 设置远程目录。
 
 语音模式的语音识别会向 Google 发送音频。聊天模式将转写文本发往 DeepSeek，单独运行 Face++ 人脸模式时会将触发后拍摄的一帧图片发往 Face++。机器人动作、避障和导航命令会驱动实体设备，请在空旷场地运行。
 
@@ -123,8 +123,8 @@ A voice-controlled project for the NAO humanoid robot. NAO listens through its o
    ```bash
    export NAO_HOST=192.0.2.10
    export NAO_PORT=9559
-   python -m coursework.assistant --debug
-   python -m coursework.assistant
+   python -m coursework.main --debug
+   python -m coursework.main
    ```
 
 3. Wait for “声控已就绪” (voice control ready), then say “开始自主行走” (start autonomous walking) or “开始演示” (start the demo). The debug command checks NAOqi services and exits before the assistant starts.
@@ -162,7 +162,7 @@ The camera does not measure distance and can miss objects outside the model's tr
 ### Try without a robot
 
 ```bash
-python -m coursework.assistant --simulate --text
+python -m coursework.main --simulate --text
 ```
 
 Type `autowalk then look` to see the simulated actions and a sample recognition result. With PyAudio installed, omit `--text` to use your computer microphone. On a connected robot, use `--text` without `--simulate` to type commands and hear replies through NAO’s speaker.
@@ -185,7 +185,7 @@ Set `NAO_HOST` and `NAO_PORT` to connect to the robot. The defaults are the loop
 ### Debug mode
 
 ```bash
-NAO_HOST=192.0.2.10 NAO_PORT=9559 python -m coursework.assistant --debug
+NAO_HOST=192.0.2.10 NAO_PORT=9559 python -m coursework.main --debug
 ```
 
 Replace the example address with your robot’s address. Setting `NAO_DEBUG=1` selects the same mode. Debug mode reads `NAO_HOST` and `NAO_PORT`, checks the NAOqi services, and exits. The default connectivity check needs no microphone, DeepSeek key, or FTP credentials. Pass `--walk` to run a movement test. The optional `--ftp-list` and `--photo-output <path>` checks also require `NAO_FTP_USER` and `NAO_FTP_PASSWORD`.
@@ -194,7 +194,7 @@ Replace the example address with your robot’s address. Setting `NAO_DEBUG=1` s
 
 | Command | Function |
 | --- | --- |
-| `python -m coursework.assistant --debug` | Check NAOqi services, with optional movement, FTP listing, and photo download. |
+| `python -m coursework.main --debug` | Check NAOqi services, with optional movement, FTP listing, and photo download. |
 | `python -m coursework.motion head` | Test head movement. Use `--help` for posture, stiffness, choreography, and other examples. |
 | `python -m coursework.telemetry sonar --watch` | Read sonar continuously. Use `send` or `receive` for UDP status sharing, and sonar's `--peer` to announce readings on another robot. |
 | `python -m coursework.sound direction` | Estimate sound direction and distance. Use `tracking` to follow sound sources with the robot's head. |
@@ -205,7 +205,7 @@ Replace the example address with your robot’s address. Setting `NAO_DEBUG=1` s
 | `python -m coursework.microphone --wake-word 你好机器人` | Run the local microphone wake-word and command demo. |
 | `python -m coursework.cloud <image-path>` | Send a local image to Face++ and print the detection result. |
 
-UDP defaults to port `9999`. Use `--destination` for the sender and `--bind` for the receiver. Set the robot's capture directory with `NAO_CAMERA_DIRECTORY`. FTP downloads default to `/recordings/cameras`. To choose a remote file, use `media download --remote`. For `assistant --debug --photo-output`, set the FTP directory with `NAO_FTP_CAMERA_DIRECTORY`.
+UDP defaults to port `9999`. Use `--destination` for the sender and `--bind` for the receiver. Set the robot's capture directory with `NAO_CAMERA_DIRECTORY`. FTP downloads default to `/recordings/cameras`. To choose a remote file, use `media download --remote`. For `python -m coursework.main --debug --photo-output`, set the FTP directory with `NAO_FTP_CAMERA_DIRECTORY`.
 
 Voice recognition sends audio to Google. Chat sends transcribed text and conversation context to DeepSeek. The separate Face++ voice mode sends a camera frame when triggered. Use a clear area for movement, obstacle avoidance, and navigation exercises.
 
